@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: hiz-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -26,6 +30,35 @@ jobs:
         with:
           gradle-version: '8.7'
 
+
+      - uses: android-actions/setup-android@v3
+        with: { packages: 'platform-tools platforms;android-34 build-tools;34.0.0' }
+
+      - name: Reserve a new tag and version from the current published APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p prior
+          TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -er 'select(.draft|not) | select(.prerelease|not) | select(.tag_name|test("^apk-[0-9]+$")) | select(.assets|map(.name)|index("hiz-asimi.apk")) | .tag_name')
+          MAX_TAG=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/apk-" | jq -er '[.[] | .ref | select(test("^refs/tags/apk-[0-9]+$")) | sub("^refs/tags/apk-";"") | tonumber] | max')
+          [[ "$MAX_TAG" =~ ^[0-9]+$ ]]
+          gh release download "$TAG" -p hiz-asimi.apk -O prior/previous.apk -R "$GITHUB_REPOSITORY"
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          "$BT/apksigner" verify --print-certs prior/previous.apk > prior/cert.txt
+          sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' prior/cert.txt | tr '[:upper:]' '[:lower:]' | sort -u > prior/signers.txt
+          test -s prior/signers.txt
+          "$BT/aapt" dump badging prior/previous.apk > prior/badging.txt
+          OLD=$(sed -n "s/^package: name='com.fatih.hizasimi' versionCode='\([0-9]*\)'.*/\1/p" prior/badging.txt)
+          [[ "$OLD" =~ ^[0-9]+$ ]]
+          TAG_CODE=$((1000 + MAX_TAG))
+          VC=$((OLD > TAG_CODE ? OLD + 1 : TAG_CODE + 1))
+          RUN_CODE=$((1000 + GITHUB_RUN_NUMBER))
+          [ "$RUN_CODE" -le "$VC" ] || VC=$RUN_CODE
+          N=$((VC - 1000))
+          echo "VC=$VC" >> "$GITHUB_ENV"; echo "NEXT_RELEASE=$N" >> "$GITHUB_ENV"
+          echo "previous=$TAG code=$OLD next=apk-$N code=$VC"
+
       - name: Proje dosyalarını oluştur
         env:
           HIZ_KEYSTORE_BASE64: ${{ secrets.HIZ_KEYSTORE_BASE64 }}
@@ -36,8 +69,11 @@ jobs:
           test -f FK-ikon-512.png || { echo "FK-ikon-512.png ana dizinde yok"; exit 1; }
           mkdir -p app/src/main/java/com/hizuyari
           test -n "$HIZ_KEYSTORE_BASE64" || { echo "HIZ_KEYSTORE_BASE64 GitHub Secret eksik"; exit 1; }
+          umask 077
           printf '%s' "$HIZ_KEYSTORE_BASE64" | base64 -d > app/hiz.keystore
-          VC=$((1000 + GITHUB_RUN_NUMBER))
+          unset HIZ_KEYSTORE_BASE64
+          umask 022
+          test -n "$VC" && test -n "$NEXT_RELEASE"
 
           cp MainActivity.kt app/src/main/java/com/hizuyari/MainActivity.kt
           cp HizUpdater.kt app/src/main/java/com/hizuyari/HizUpdater.kt
@@ -102,7 +138,7 @@ jobs:
                   minSdk 26
                   targetSdk 34
                   versionCode ${VC}
-                  versionName '2.${GITHUB_RUN_NUMBER}'
+                  versionName '2.${NEXT_RELEASE}'
               }
               signingConfigs {
                   hiz {
@@ -179,6 +215,22 @@ jobs:
       - name: APK adını düzenle
         run: cp app/build/outputs/apk/debug/app-debug.apk hiz-asimi.apk
 
+
+      - name: Verify monotonic APK, matching package and installed signer
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          "$BT/apksigner" verify --print-certs hiz-asimi.apk > candidate-cert.txt
+          sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' candidate-cert.txt | tr '[:upper:]' '[:lower:]' | sort -u > candidate-signers.txt
+          diff -u prior/signers.txt candidate-signers.txt
+          "$BT/aapt" dump badging hiz-asimi.apk > candidate-badging.txt
+          grep -F "package: name='com.fatih.hizasimi' versionCode='$VC' versionName='2.$NEXT_RELEASE'" candidate-badging.txt
+          sha256sum hiz-asimi.apk
+
+      - name: Remove temporary signing file
+        if: always()
+        run: rm -f app/hiz.keystore
+
       - name: APK'yi yükle
         uses: actions/upload-artifact@v4
         with:
@@ -186,9 +238,10 @@ jobs:
           path: hiz-asimi.apk
 
       - name: Releases sayfasına ekle
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "apk-${{ github.run_number }}" hiz-asimi.apk \
-            --title "APK #${{ github.run_number }}" \
-            --notes "Otomatik derleme"
+          gh release create "apk-$NEXT_RELEASE" hiz-asimi.apk \
+            --title "APK #$NEXT_RELEASE" \
+            --notes "Otomatik derleme. versionCode=$VC; versionName=2.$NEXT_RELEASE."
