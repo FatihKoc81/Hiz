@@ -36,19 +36,22 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p prior candidate
-          TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -er '[.[] | select(.draft|not) | select(.prerelease|not) | select(.tag_name|test("^apk-[0-9]+$")) | select(.assets|map(.name)|index("hiz-asimi.apk"))] | max_by(.tag_name|sub("^apk-";"")|tonumber) | .tag_name')
+          TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -er 'select(.draft|not) | select(.prerelease|not) | select(.tag_name|test("^apk-[0-9]+$")) | select(.assets|map(.name)|index("hiz-asimi.apk")) | .tag_name')
+          MAX_TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -er '[.[] | .tag_name | select(test("^apk-[0-9]+$")) | sub("^apk-";"") | tonumber] | max')
+          [[ "$MAX_TAG" =~ ^[0-9]+$ ]]
           gh release download "$TAG" -p hiz-asimi.apk -O prior/previous.apk -R "$GITHUB_REPOSITORY"
           BT="$ANDROID_HOME/build-tools/34.0.0"
           "$BT/apksigner" verify --print-certs prior/previous.apk > prior/cert.txt
           sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' prior/cert.txt | tr '[:upper:]' '[:lower:]' | sort -u > prior/signers.txt
           test -s prior/signers.txt
+          grep -Fxq '8329250ecf2d3c06d7bbc75e3c10d5c9c5ac58c97374be53b19ccb178bd5417b' prior/signers.txt
           "$BT/aapt" dump badging prior/previous.apk > prior/badging.txt
           OLD=$(sed -n "s/^package: name='com.fatih.hizasimi' versionCode='\([0-9]*\)'.*/\1/p" prior/badging.txt)
           [[ "$OLD" =~ ^[0-9]+$ ]] || { echo "::error::package mismatch"; exit 1; }
-          TAG_CODE=$((1000 + ${TAG#apk-}))
-          echo "Observed published tag=$TAG, actual package code=$OLD, tag-derived code=$TAG_CODE"
-          # Historical tag may not equal package version; actual signed APK is authoritative.
-          # Pick a code above both floors to avoid downgrade and preserve future tag scheme.
+          TAG_CODE=$((1000 + MAX_TAG))
+          echo "Observed current latest tag=$TAG actual package code=$OLD; largest historical tag=$MAX_TAG"
+          # The official /latest APK is the currently distributed signer/upgrade baseline.
+          # Old high-number tags are reserved, not assumed to represent a newer actual APK.
           VC=$((OLD > TAG_CODE ? OLD + 1 : TAG_CODE + 1))
           NEXT_RELEASE=$((VC - 1000))
           echo "VC=$VC" >> "$GITHUB_ENV"; echo "NEXT_RELEASE=$NEXT_RELEASE" >> "$GITHUB_ENV"
