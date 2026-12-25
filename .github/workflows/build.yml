@@ -40,6 +40,10 @@ jobs:
           VC=$((1000 + GITHUB_RUN_NUMBER))
 
           cp MainActivity.kt app/src/main/java/com/hizuyari/MainActivity.kt
+          cp HizUpdater.kt app/src/main/java/com/hizuyari/HizUpdater.kt
+          mkdir -p app/src/test/java/com/hizuyari app/src/main/res/xml
+          cp HizUpdaterTest.kt app/src/test/java/com/hizuyari/HizUpdaterTest.kt
+          printf '%s\n' '<paths><cache-path name="updates" path="updates/"/></paths>' > app/src/main/res/xml/update_paths.xml
           cp SpeedService.kt app/src/main/java/com/hizuyari/SpeedService.kt
 
           # Logo: her ekran yoğunluğu için ayrı boyut
@@ -121,6 +125,12 @@ jobs:
                   jvmTarget = '17'
               }
           }
+
+          dependencies {
+              implementation 'androidx.core:core:1.13.1'
+              testImplementation 'junit:junit:4.13.2'
+              testImplementation 'org.json:json:20240303'
+          }
           EOT
 
           cat > app/src/main/AndroidManifest.xml <<'EOT'
@@ -149,6 +159,10 @@ jobs:
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
                   </activity>
+                  <provider android:name="androidx.core.content.FileProvider"
+                      android:authorities="${applicationId}.updates" android:exported="false" android:grantUriPermissions="true">
+                      <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths" />
+                  </provider>
                   <service
                       android:name=".SpeedService"
                       android:exported="false"
@@ -160,7 +174,7 @@ jobs:
       - name: APK derle
         env:
           HIZ_KEYSTORE_PASSWORD: ${{ secrets.HIZ_KEYSTORE_PASSWORD }}
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
 
       - name: APK adını düzenle
         run: cp app/build/outputs/apk/debug/app-debug.apk hiz-asimi.apk
