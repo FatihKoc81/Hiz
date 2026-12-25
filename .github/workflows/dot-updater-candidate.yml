@@ -1,0 +1,166 @@
+name: Dot Hiz updater candidate (no release)
+
+on:
+  push:
+    branches: ['candidate/dot-one-tap-updater-hiz-1225']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Kodu al
+        uses: actions/checkout@v4
+
+      - name: Java kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Gradle kur
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - uses: android-actions/setup-android@v3
+        with: { packages: 'platform-tools platforms;android-34' }
+
+      - name: Proje dosyalarını oluştur
+        run: |
+          test -f MainActivity.kt || { echo "MainActivity.kt ana dizinde yok"; exit 1; }
+          test -f SpeedService.kt || { echo "SpeedService.kt ana dizinde yok"; exit 1; }
+          test -f FK-ikon-512.png || { echo "FK-ikon-512.png ana dizinde yok"; exit 1; }
+          mkdir -p app/src/main/java/com/hizuyari
+          VC=$((1000 + GITHUB_RUN_NUMBER))
+
+          cp MainActivity.kt app/src/main/java/com/hizuyari/MainActivity.kt
+          cp HizUpdater.kt app/src/main/java/com/hizuyari/HizUpdater.kt
+          mkdir -p app/src/test/java/com/hizuyari app/src/main/res/xml
+          cp HizUpdaterTest.kt app/src/test/java/com/hizuyari/HizUpdaterTest.kt
+          printf '%s\n' '<paths><cache-path name="updates" path="updates/"/></paths>' > app/src/main/res/xml/update_paths.xml
+          cp SpeedService.kt app/src/main/java/com/hizuyari/SpeedService.kt
+
+          # Logo: her ekran yoğunluğu için ayrı boyut
+          for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            name="${d%%:*}"; size="${d##*:}"
+            mkdir -p "app/src/main/res/mipmap-$name"
+            if command -v convert >/dev/null 2>&1; then
+              convert FK-ikon-512.png -resize "${size}x${size}" "app/src/main/res/mipmap-$name/ic_launcher.png"
+            else
+              cp FK-ikon-512.png "app/src/main/res/mipmap-$name/ic_launcher.png"
+            fi
+            cp "app/src/main/res/mipmap-$name/ic_launcher.png" "app/src/main/res/mipmap-$name/ic_launcher_round.png"
+          done
+
+          cat > settings.gradle <<'EOT'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "HizAsimi"
+          include ':app'
+          EOT
+
+          cat > build.gradle <<'EOT'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+              id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
+          }
+          EOT
+
+          cat > gradle.properties <<'EOT'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=true
+          EOT
+
+          cat > app/build.gradle <<EOT
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.hizuyari'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.fatih.hizasimi'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode ${VC}
+                  versionName '2.${GITHUB_RUN_NUMBER}'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = '17'
+              }
+          }
+
+          dependencies {
+              implementation 'androidx.core:core:1.13.1'
+              testImplementation 'junit:junit:4.13.2'
+              testImplementation 'org.json:json:20240303'
+          }
+          EOT
+
+          cat > app/src/main/AndroidManifest.xml <<'EOT'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+              <uses-permission android:name="android.permission.VIBRATE" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+              <application
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher_round"
+                  android:label="Hızölçer"
+                  android:allowBackup="true"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <provider android:name="androidx.core.content.FileProvider"
+                      android:authorities="${applicationId}.updates" android:exported="false" android:grantUriPermissions="true">
+                      <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths" />
+                  </provider>
+                  <service
+                      android:name=".SpeedService"
+                      android:exported="false"
+                      android:foregroundServiceType="location" />
+              </application>
+          </manifest>
+          EOT
+
+      - name: APK derle ve doğrula (geçici CI debug imzası)
+        run: gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hiz-updater-test
+          path: app/build/test-results/testDebugUnitTest/
+          retention-days: 7
