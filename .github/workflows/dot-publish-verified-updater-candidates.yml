@@ -1,0 +1,74 @@
+name: Publish verified one-tap candidate APKs
+on:
+  push:
+    branches:
+      - 'candidate/dot-one-tap-updater-hiz-1225'
+    paths:
+      - '.github/workflows/dot-publish-verified-updater-candidates.yml'
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - artifact: 'dot-signed-hiz-candidate'
+            tag: 'apk-34'
+            apk: 'hiz-asimi.apk'
+            sha: '3f592226a4ee925e2d17bbcb6c59fcdaaf03deaee5ffe4bd459792961458131c'
+            pkg: 'com.fatih.hizasimi'
+            label: 'Hız 2.34'
+            commit: '0b23cf0f2b46b51b46cc564ee1ccccbfcd9bfa9e'
+            cert: '8329250ecf2d3c06d7bbc75e3c10d5c9c5ac58c97374be53b19ccb178bd5417b'
+            code: '1034'
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          run-id: '51799530055'
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Verify exact signed CI artifact and reserve unused release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.tag }}
+          APK: ${{ matrix.apk }}
+          EXPECTED_SHA: ${{ matrix.sha }}
+          EXPECTED_CERT: ${{ matrix.cert }}
+          EXPECTED_PACKAGE: ${{ matrix.pkg }}
+          EXPECTED_CODE: ${{ matrix.code }}
+          SOURCE_COMMIT: ${{ matrix.commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "$EXPECTED_SHA  candidate/$APK" | sha256sum -c -
+          grep -F "Candidate version code: $EXPECTED_CODE" candidate/verification.txt
+          grep -F "Package: $EXPECTED_PACKAGE" candidate/verification.txt
+          grep -Fx "$EXPECTED_CERT" candidate/verification.txt
+          BT=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs "candidate/$APK" > cert.txt
+          grep -F "certificate SHA-256 digest: $EXPECTED_CERT" cert.txt
+          "$BT/aapt" dump badging "candidate/$APK" > badging.txt
+          grep -F "package: name='$EXPECTED_PACKAGE' versionCode='$EXPECTED_CODE'" badging.txt
+          for endpoint in "git/ref/tags/$TAG" "releases/tags/$TAG"; do
+            if gh api "repos/$GITHUB_REPOSITORY/$endpoint" > /tmp/existing-release.json 2>/tmp/tag-error; then
+              echo "Refusing to overwrite $endpoint"; exit 1
+            fi
+            grep -F 'HTTP 404' /tmp/tag-error
+          done
+          gh api "repos/$GITHUB_REPOSITORY/commits/$SOURCE_COMMIT" --jq '.sha' | grep -Fx "$SOURCE_COMMIT"
+      - name: Create new non-latest candidate prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.tag }}
+          APK: ${{ matrix.apk }}
+          SOURCE_COMMIT: ${{ matrix.commit }}
+          LABEL: ${{ matrix.label }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" "candidate/$APK" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_COMMIT" --title "$LABEL - Güncelleme adayı" --notes "Tek dokunuşla güncelleme; eski resmi imza ve paket korunmuştur. Aday sürüm, Play Store veya kararlı sürüm yayını değildir. İmzalı APK önceki CI yükseltme testinden aynen alınmıştır." --prerelease --latest=false
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease,isDraft,assets --jq '.isPrerelease and (.isDraft|not) and (.assets|length==1)' | grep -Fx true
