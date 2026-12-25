@@ -3,18 +3,12 @@ package com.hizuyari
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.app.DownloadManager
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.IntentFilter
+import android.app.ProgressDialog
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.provider.Settings
-import org.json.JSONObject
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import android.content.Intent
 import android.content.SharedPreferences
@@ -272,102 +266,124 @@ class MainActivity : Activity() {
         super.onResume()
         SpeedService.listener = { runOnUiThread { refresh() } }
         refresh()
+        updateForeground = true
+        resumePendingInstall()
     }
 
     override fun onPause() {
+        updateForeground = false
         SpeedService.listener = null
         super.onPause()
     }
 
-    // ---- Güncelleme (FK'ya basınca) ----
-    private val repo = "FatihKoc81/Hiz"
-    private var dlReceiver: BroadcastReceiver? = null
+    // ---- Güncelleme (FK'ya bir kez basınca) ----
+    private var updateBusy = false
+    private var updateForeground = false
+    private var updateCancelled: AtomicBoolean? = null
+    private var progressDialog: ProgressDialog? = null
+    private var pendingInstall: Pair<File, Long>? = null
+    private var awaitingPermission = false
 
     @Suppress("DEPRECATION")
-    private fun currentCode(): Int {
-        val i = packageManager.getPackageInfo(packageName, 0)
-        return if (Build.VERSION.SDK_INT >= 28) i.longVersionCode.toInt() else i.versionCode
-    }
-
     private fun checkUpdate() {
-        Toast.makeText(this, "Güncelleme aranıyor...", Toast.LENGTH_SHORT).show()
+        if (updateBusy || pendingInstall != null) return
+        if (HizUpdater.isPlayInstall(this)) {
+            runCatching { HizUpdater.openPlay(this) }.onFailure {
+                Toast.makeText(this, "Google Play açılamadı.", Toast.LENGTH_LONG).show()
+            }
+            return
+        }
+        updateBusy = true
+        val cancellation = AtomicBoolean(false)
+        updateCancelled = cancellation
+        val dialog = ProgressDialog(this).apply {
+            setTitle("HIZÖLÇER GÜNCELLEMESİ")
+            setProgressStyle(ProgressDialog.STYLE_HORIZONTAL)
+            max = 100
+            isIndeterminate = true
+            setMessage("Güncelleme denetleniyor…")
+            setCancelable(true)
+            setOnCancelListener { cancellation.set(true) }
+            setButton(AlertDialog.BUTTON_NEGATIVE, "Vazgeç") { _, _ -> cancellation.set(true) }
+            show()
+        }
+        progressDialog = dialog
         thread {
             try {
-                val c = URL("https://api.github.com/repos/$repo/releases/latest")
-                    .openConnection() as HttpURLConnection
-                c.connectTimeout = 8000
-                c.readTimeout = 8000
-                c.setRequestProperty("Accept", "application/vnd.github+json")
-                val tag = JSONObject(c.inputStream.bufferedReader().readText()).getString("tag_name")
-                val n = tag.filter { it.isDigit() }.toIntOrNull() ?: throw Exception("tag")
-                val latest = 1000 + n
+                val newer = HizUpdater.check()
+                if (cancellation.get()) return@thread
+                if (newer == null || newer.version <= HizUpdater.installedCode(this)) {
+                    runOnUiThread { if (!isDestroyed && !cancellation.get()) Toast.makeText(this, "Uygulama güncel.", Toast.LENGTH_LONG).show() }
+                    return@thread
+                }
                 runOnUiThread {
-                    if (latest > currentCode()) askUpdate()
-                    else Toast.makeText(this, "Uygulama güncel", Toast.LENGTH_LONG).show()
+                    if (!cancellation.get() && !isDestroyed) {
+                        dialog.isIndeterminate = false
+                        dialog.progress = 0
+                        dialog.setMessage("İndiriliyor…")
+                    }
+                }
+                val file = HizUpdater.download(this, newer, { cancellation.get() }) { percent ->
+                    runOnUiThread { if (!cancellation.get() && !isDestroyed) dialog.progress = percent }
+                }
+                runOnUiThread {
+                    if (!cancellation.get() && !isDestroyed && !isFinishing) {
+                        progressDialog?.dismiss()
+                        pendingInstall = Pair(file, newer.version)
+                        resumePendingInstall()
+                    }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    Toast.makeText(this, "Güncelleme kontrol edilemedi (internet?)", Toast.LENGTH_LONG).show()
+                    if (!isDestroyed && !cancellation.get()) Toast.makeText(this,
+                        "Güncelleme başarısız: ${e.message ?: "Bağlantıyı kontrol edin."}", Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                runOnUiThread {
+                    if (updateCancelled === cancellation) {
+                        updateBusy = false
+                        updateCancelled = null
+                        progressDialog?.dismiss()
+                        progressDialog = null
+                    }
                 }
             }
         }
     }
 
-    private fun askUpdate() {
-        AlertDialog.Builder(this)
-            .setTitle("Yeni sürüm var")
-            .setMessage("Güncelleme indirilsin ve kurulsun mu?")
-            .setPositiveButton("Güncelle") { _, _ -> downloadUpdate() }
-            .setNegativeButton("Vazgeç", null)
-            .show()
-    }
-
-    private fun downloadUpdate() {
-        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
-            Toast.makeText(this, "Bu uygulamaya kurulum izni ver, sonra FK'ya tekrar bas", Toast.LENGTH_LONG).show()
-            startActivity(
-                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
-            )
+    /** Keep the verified file across Android's permission page; open the OS installer only on return. */
+    private fun resumePendingInstall() {
+        if (!updateForeground) return
+        val (file, version) = pendingInstall ?: return
+        if (!packageManager.canRequestPackageInstalls()) {
+            if (awaitingPermission) {
+                pendingInstall = null
+                awaitingPermission = false
+                Toast.makeText(this, "Kurulum izni verilmedi; tekrar FK’ya dokunabilirsiniz.", Toast.LENGTH_LONG).show()
+                return
+            }
+            try {
+                awaitingPermission = true
+                Toast.makeText(this, "İndirme tamam. Kurulum izni verin, geri dönün.", Toast.LENGTH_LONG).show()
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            } catch (_: Exception) {
+                pendingInstall = null
+                awaitingPermission = false
+                Toast.makeText(this, "Kurulum izin ekranı açılamadı.", Toast.LENGTH_LONG).show()
+            }
             return
         }
-        val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-        File(dir, "hiz-asimi.apk").delete()
-
-        val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        val req = DownloadManager.Request(
-            Uri.parse("https://github.com/$repo/releases/latest/download/hiz-asimi.apk")
-        )
-            .setTitle("Hız Aşımı Sayacı güncellemesi")
-            .setMimeType("application/vnd.android.package-archive")
-            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, "hiz-asimi.apk")
-        val id = dm.enqueue(req)
-        Toast.makeText(this, "İndiriliyor...", Toast.LENGTH_LONG).show()
-
-        dlReceiver?.let { try { unregisterReceiver(it) } catch (e: Exception) {} }
-        val r = object : BroadcastReceiver() {
-            override fun onReceive(ctx: Context, intent: Intent) {
-                if (intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L) != id) return
-                val uri = dm.getUriForDownloadedFile(id)
-                if (uri == null) {
-                    Toast.makeText(ctx, "İndirme başarısız", Toast.LENGTH_LONG).show()
-                    return
-                }
-                val i = Intent(Intent.ACTION_VIEW)
-                    .setDataAndType(uri, "application/vnd.android.package-archive")
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                startActivity(i)
-            }
-        }
-        dlReceiver = r
-        val f = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(r, f, Context.RECEIVER_EXPORTED)
-        else registerReceiver(r, f)
+        awaitingPermission = false
+        pendingInstall = null
+        try { HizUpdater.install(this, file, version) }
+        catch (e: Exception) { Toast.makeText(this, "Kurulum açılamadı: ${e.message}", Toast.LENGTH_LONG).show() }
     }
 
     override fun onDestroy() {
-        dlReceiver?.let { try { unregisterReceiver(it) } catch (e: Exception) {} }
-        dlReceiver = null
+        updateCancelled?.set(true)
+        progressDialog?.dismiss()
+        progressDialog = null
+        pendingInstall = null
         super.onDestroy()
     }
 
