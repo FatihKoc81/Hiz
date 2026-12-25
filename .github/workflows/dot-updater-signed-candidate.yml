@@ -45,8 +45,11 @@ jobs:
           "$BT/aapt" dump badging prior/previous.apk > prior/badging.txt
           OLD=$(sed -n "s/^package: name='com.fatih.hizasimi' versionCode='\([0-9]*\)'.*/\1/p" prior/badging.txt)
           [[ "$OLD" =~ ^[0-9]+$ ]] || { echo "::error::package mismatch"; exit 1; }
-          [ "$OLD" = "$((1000 + ${TAG#apk-}))" ] || { echo "::error::version mismatch"; exit 1; }
-          VC=$((OLD + 1))
+          TAG_CODE=$((1000 + ${TAG#apk-}))
+          echo "Observed published tag=$TAG, actual package code=$OLD, tag-derived code=$TAG_CODE"
+          # Historical tag may not equal package version; actual signed APK is authoritative.
+          # Pick a code above both floors to avoid downgrade and preserve future tag scheme.
+          VC=$((OLD > TAG_CODE ? OLD + 1 : TAG_CODE + 1))
           NEXT_RELEASE=$((VC - 1000))
           echo "VC=$VC" >> "$GITHUB_ENV"; echo "NEXT_RELEASE=$NEXT_RELEASE" >> "$GITHUB_ENV"
           printf 'Prior tag: %s\nPrior version code: %s\nCandidate version code: %s\nPackage: com.fatih.hizasimi\n' "$TAG" "$OLD" "$VC" > candidate/verification.txt
