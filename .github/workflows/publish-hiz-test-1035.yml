@@ -1,0 +1,44 @@
+name: Publish pinned Hız Test APK only
+on:
+  push:
+    branches: [ publish/hiz-test-1035 ]
+    paths: [ '.github/workflows/publish-hiz-test-1035.yml' ]
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: hiz-test-only
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: FatihKoc81/Hiz
+    steps:
+      - name: Verify exact candidate, publish isolated prerelease
+        run: |
+          set -euo pipefail
+          candidate=788f64e8c208e0f9972aa86b7e67330827d93b91
+          tag=hiz-test-35
+          apk=Hiz-Test.apk
+          sha=0f38b54731b64bfa72c82d77241b76d75918af59fce12295890d2f74c021e84e
+          normal="$(gh api repos/$GH_REPO/releases/latest --jq .tag_name)"
+          head="$(gh api repos/$GH_REPO/actions/artifacts/17860174579 --jq '.workflow_run.head_sha')"; echo "Verified artifact head=$head"; [[ "$head" == "$candidate" ]]
+          if gh release view "$tag" >/dev/null 2>&1; then echo "Release already exists"; exit 1; fi
+          if gh api "repos/$GH_REPO/git/ref/tags/$tag" >/dev/null 2> tag-error.txt; then echo "Tag already exists"; exit 1; fi
+          grep -F "HTTP 404" tag-error.txt || { cat tag-error.txt; exit 1; }
+          gh api repos/$GH_REPO/actions/artifacts/17860174579/zip > build.zip
+          echo '67fba4858d027092793ddf3008519662fd6cc6a3c96c679b2a3c36e59aedf769  build.zip' | sha256sum -c -
+          unzip -q build.zip -d build; cd build
+          echo "$sha  $apk" | sha256sum -c -
+          sdk="$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)"
+          "$sdk/apksigner" verify --print-certs "$apk" | grep -F 'certificate SHA-256 digest: 8329250ecf2d3c06d7bbc75e3c10d5c9c5ac58c97374be53b19ccb178bd5417b'
+          "$sdk/aapt" dump badging "$apk" > check.txt
+          grep -F "package: name='com.fatih.hizasimi' versionCode='1035' versionName='2.35'" check.txt
+          grep -F "application-label:'Hızölçer Test'" check.txt
+          gh release create "$tag" "$apk" --target "$candidate" --title "Hızölçer 2.35 Test APK" --notes "Permanent Test APK release. Existing APK package/signing identity and legacy release preserved. Not Play." --prerelease --latest=false
+          curl -fsSL --retry 3 "https://github.com/$GH_REPO/releases/download/$tag/$apk" -o public.apk
+          echo "$sha  public.apk" | sha256sum -c -
+          [[ "$(gh api repos/$GH_REPO/releases/latest --jq .tag_name)" == "$normal" ]]
