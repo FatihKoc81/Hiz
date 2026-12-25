@@ -5,20 +5,20 @@ import org.junit.Test
 
 class HizUpdaterTest {
     private val base = "https://github.com/FatihKoc81/Hiz/releases/download"
-    private fun release(tag: String = "apk-42", name: String = "hiz-asimi.apk",
+    private fun release(tag: String = "hiz-test-42", name: String = "Hiz-Test.apk",
                         url: String = "$base/$tag/$name", size: Long = 1000,
-                        draft: Boolean = false, prerelease: Boolean = false) =
+                        draft: Boolean = false, prerelease: Boolean = true) =
         """{"tag_name":"$tag","draft":$draft,"prerelease":$prerelease,"assets":[{"name":"$name","browser_download_url":"$url","size":$size}]}"""
 
     @Test fun exactOfficialReleaseOnly() {
         assertEquals(1042L, HizUpdater.parseRelease(release())!!.version)
-        assertNull(HizUpdater.parseRelease(release(tag = "apk-42-extra")))
+        assertNull(HizUpdater.parseRelease(release(tag = "hiz-test-42-extra")))
         assertNull(HizUpdater.parseRelease(release(tag = "v42")))
         assertNull(HizUpdater.parseRelease(release(name = "Other.apk")))
-        assertNull(HizUpdater.parseRelease(release(url = "https://example.org/hiz-asimi.apk")))
+        assertNull(HizUpdater.parseRelease(release(url = "https://example.org/Hiz-Test.apk")))
         assertNull(HizUpdater.parseRelease(release(size = 0)))
         assertNull(HizUpdater.parseRelease(release(draft = true)))
-        assertNull(HizUpdater.parseRelease(release(prerelease = true)))
+        assertNull(HizUpdater.parseRelease(release(prerelease = false)))
     }
 
     @Test fun redirectHostsAndHttps() {

@@ -1,0 +1,267 @@
+name: Hız permanent Test APK
+
+on:
+  push:
+    branches: ['test/hiz-android']
+    paths: ['.github/workflows/hiz-permanent-test.yml', '*.kt']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Kodu al
+        uses: actions/checkout@v4
+
+      - name: Java kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Gradle kur
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+
+      - uses: android-actions/setup-android@v3
+        with: { packages: 'platform-tools platforms;android-34 build-tools;34.0.0' }
+
+      - name: Verify prior official release and choose next version code
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p prior candidate
+          TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -er 'select(.draft|not) | select(.prerelease|not) | select(.tag_name|test("^apk-[0-9]+$")) | select(.assets|map(.name)|index("hiz-asimi.apk")) | .tag_name')
+          MAX_TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -er '[.[] | .tag_name | select(test("^(apk|hiz-test)-[0-9]+$")) | sub("^(apk|hiz-test)-";"") | tonumber] | max')
+          [[ "$MAX_TAG" =~ ^[0-9]+$ ]]
+          gh release download "$TAG" -p hiz-asimi.apk -O prior/previous.apk -R "$GITHUB_REPOSITORY"
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          "$BT/apksigner" verify --print-certs prior/previous.apk > prior/cert.txt
+          sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' prior/cert.txt | tr '[:upper:]' '[:lower:]' | sort -u > prior/signers.txt
+          test -s prior/signers.txt
+          grep -Fxq '8329250ecf2d3c06d7bbc75e3c10d5c9c5ac58c97374be53b19ccb178bd5417b' prior/signers.txt
+          "$BT/aapt" dump badging prior/previous.apk > prior/badging.txt
+          OLD=$(sed -n "s/^package: name='com.fatih.hizasimi' versionCode='\([0-9]*\)'.*/\1/p" prior/badging.txt)
+          [[ "$OLD" =~ ^[0-9]+$ ]] || { echo "::error::package mismatch"; exit 1; }
+          TAG_CODE=$((1000 + MAX_TAG))
+          echo "Observed current latest tag=$TAG actual package code=$OLD; largest historical tag=$MAX_TAG"
+          # The official /latest APK is the currently distributed signer/upgrade baseline.
+          # Old high-number tags are reserved, not assumed to represent a newer actual APK.
+          VC=$((OLD > TAG_CODE ? OLD + 1 : TAG_CODE + 1))
+          NEXT_RELEASE=$((VC - 1000))
+          echo "VC=$VC" >> "$GITHUB_ENV"; echo "NEXT_RELEASE=$NEXT_RELEASE" >> "$GITHUB_ENV"
+          printf 'Prior tag: %s\nPrior version code: %s\nCandidate version code: %s\nPackage: com.fatih.hizasimi\n' "$TAG" "$OLD" "$VC" > candidate/verification.txt
+
+      - name: Proje dosyalarını oluştur
+        env:
+          HIZ_KEYSTORE_BASE64: ${{ secrets.HIZ_KEYSTORE_BASE64 }}
+          HIZ_KEYSTORE_PASSWORD: ${{ secrets.HIZ_KEYSTORE_PASSWORD }}
+        run: |
+          test -f MainActivity.kt || { echo "MainActivity.kt ana dizinde yok"; exit 1; }
+          test -f SpeedService.kt || { echo "SpeedService.kt ana dizinde yok"; exit 1; }
+          test -f FK-ikon-512.png || { echo "FK-ikon-512.png ana dizinde yok"; exit 1; }
+          mkdir -p app/src/main/java/com/hizuyari
+          test -n "$HIZ_KEYSTORE_BASE64" || { echo "HIZ_KEYSTORE_BASE64 GitHub Secret eksik"; exit 1; }
+          umask 077
+          printf '%s' "$HIZ_KEYSTORE_BASE64" | base64 -d > app/hiz.keystore
+          unset HIZ_KEYSTORE_BASE64
+          umask 022
+          test -n "$VC" && test -n "$NEXT_RELEASE"
+
+          cp MainActivity.kt app/src/main/java/com/hizuyari/MainActivity.kt
+          cp HizUpdater.kt app/src/main/java/com/hizuyari/HizUpdater.kt
+          mkdir -p app/src/test/java/com/hizuyari app/src/main/res/xml
+          cp HizUpdaterTest.kt app/src/test/java/com/hizuyari/HizUpdaterTest.kt
+          printf '%s\n' '<paths><cache-path name="updates" path="updates/"/></paths>' > app/src/main/res/xml/update_paths.xml
+          cp SpeedService.kt app/src/main/java/com/hizuyari/SpeedService.kt
+
+          # Logo: her ekran yoğunluğu için ayrı boyut
+          for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            name="${d%%:*}"; size="${d##*:}"
+            mkdir -p "app/src/main/res/mipmap-$name"
+            if command -v convert >/dev/null 2>&1; then
+              convert FK-ikon-512.png -resize "${size}x${size}" "app/src/main/res/mipmap-$name/ic_launcher.png"
+            else
+              cp FK-ikon-512.png "app/src/main/res/mipmap-$name/ic_launcher.png"
+            fi
+            cp "app/src/main/res/mipmap-$name/ic_launcher.png" "app/src/main/res/mipmap-$name/ic_launcher_round.png"
+          done
+
+          cat > settings.gradle <<'EOT'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "HizAsimi"
+          include ':app'
+          EOT
+
+          cat > build.gradle <<'EOT'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+              id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
+          }
+          EOT
+
+          cat > gradle.properties <<'EOT'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=true
+          EOT
+
+          cat > app/build.gradle <<EOT
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.hizuyari'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.fatih.hizasimi'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode ${VC}
+                  versionName '2.${NEXT_RELEASE}'
+              }
+              signingConfigs {
+                  hiz {
+                      storeFile file('hiz.keystore')
+                      storePassword providers.environmentVariable('HIZ_KEYSTORE_PASSWORD').getOrElse('')
+                      keyAlias 'hiz'
+                      keyPassword providers.environmentVariable('HIZ_KEYSTORE_PASSWORD').getOrElse('')
+                  }
+              }
+              buildTypes {
+                  debug {
+                      signingConfig signingConfigs.hiz
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = '17'
+              }
+          }
+
+          dependencies {
+              implementation 'androidx.core:core:1.13.1'
+              testImplementation 'junit:junit:4.13.2'
+              testImplementation 'org.json:json:20240303'
+          }
+          EOT
+
+          cat > app/src/main/AndroidManifest.xml <<'EOT'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+              <uses-permission android:name="android.permission.VIBRATE" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+              <application
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher_round"
+                  android:label="Hızölçer Test"
+                  android:allowBackup="true"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <provider android:name="androidx.core.content.FileProvider"
+                      android:authorities="${applicationId}.updates" android:exported="false" android:grantUriPermissions="true">
+                      <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths" />
+                  </provider>
+                  <service
+                      android:name=".SpeedService"
+                      android:exported="false"
+                      android:foregroundServiceType="location" />
+              </application>
+          </manifest>
+          EOT
+
+      - name: APK derle
+        env:
+          HIZ_KEYSTORE_PASSWORD: ${{ secrets.HIZ_KEYSTORE_PASSWORD }}
+        run: gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
+
+      - name: Verify package, signer, version; remove temporary keystore
+        run: |
+          set -euo pipefail
+          trap 'rm -f app/hiz.keystore' EXIT
+          cp app/build/outputs/apk/debug/app-debug.apk candidate/Hiz-Test.apk
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          "$BT/apksigner" verify --print-certs candidate/Hiz-Test.apk > candidate/cert.txt
+          sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' candidate/cert.txt | tr '[:upper:]' '[:lower:]' | sort -u > candidate/signers.txt
+          diff -u prior/signers.txt candidate/signers.txt
+          "$BT/aapt" dump badging candidate/Hiz-Test.apk > candidate/badging.txt
+          grep -F "package: name='com.fatih.hizasimi' versionCode='$VC' versionName='2.$NEXT_RELEASE'" candidate/badging.txt
+          grep -F "application-label:'Hızölçer Test'" candidate/badging.txt
+          { cat candidate/signers.txt; sha256sum candidate/Hiz-Test.apk; } >> candidate/verification.txt
+          cat candidate/verification.txt
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 3072M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: |
+            set -e
+            adb shell cmd connectivity airplane-mode enable
+            adb shell svc wifi disable
+            adb install -r prior/previous.apk
+            adb shell am start -W -n com.fatih.hizasimi/com.hizuyari.MainActivity
+            adb shell am force-stop com.fatih.hizasimi
+            adb install -r candidate/Hiz-Test.apk
+            adb shell am start -W -n com.fatih.hizasimi/com.hizuyari.MainActivity
+            adb shell dumpsys package com.fatih.hizasimi | grep "versionCode=$VC"
+            for i in 1 2 3 4 5; do adb shell uiautomator dump /sdcard/hiz-updater-smoke.xml && exit 0; sleep 2; done; exit 1
+            adb shell cat /sdcard/hiz-updater-smoke.xml | grep -F 'Hız Aşımı Sayacı'
+            adb shell pidof com.fatih.hizasimi
+            mkdir -p evidence
+            adb exec-out screencap -p > evidence/hiz-upgrade.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: dot-hiz-upgrade-evidence, path: evidence/, if-no-files-found: ignore, retention-days: 7 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hiz-Permanent-Test
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove key on all outcomes
+        if: always()
+        run: rm -f app/hiz.keystore

@@ -19,16 +19,16 @@ import java.util.concurrent.CancellationException
 /** Hızölçer internet APK channel; Play installations remain managed by Play. */
 internal object HizUpdater {
     private const val REPO = "FatihKoc81/Hiz"
-    private const val APK = "hiz-asimi.apk"
+    private const val APK = "Hiz-Test.apk"
     private const val MAX_BYTES = 128L * 1024 * 1024
-    private val tagPattern = Regex("apk-([1-9][0-9]*)")
+    private val tagPattern = Regex("hiz-test-([1-9][0-9]*)")
     data class Release(val version: Long, val url: String, val size: Long)
 
     fun parseRelease(text: String): Release? {
         val json = JSONObject(text)
         val tag = json.optString("tag_name")
         val n = tagPattern.matchEntire(tag)?.groupValues?.get(1)?.toLongOrNull() ?: return null
-        if (n > Int.MAX_VALUE - 1000L || json.optBoolean("draft") || json.optBoolean("prerelease")) return null
+        if (n > Int.MAX_VALUE - 1000L || json.optBoolean("draft") || !json.optBoolean("prerelease")) return null
         val assets = json.optJSONArray("assets") ?: return null
         val list = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }.filter { it.optString("name") == APK }
         if (list.size != 1) return null
@@ -83,7 +83,7 @@ internal object HizUpdater {
     }
 
     fun check(): Release? {
-        val c = URL("https://api.github.com/repos/$REPO/releases/latest").openConnection() as HttpURLConnection
+        val c = URL("https://api.github.com/repos/$REPO/releases?per_page=100").openConnection() as HttpURLConnection
         try {
             c.instanceFollowRedirects = false
             c.connectTimeout = 12_000
@@ -91,15 +91,16 @@ internal object HizUpdater {
             c.setRequestProperty("User-Agent", "HizAsimi")
             c.setRequestProperty("Accept", "application/vnd.github+json")
             if (c.responseCode !in 200..299) throw IOException("Güncelleme sunucusu: HTTP ${c.responseCode}")
-            return parseRelease(c.inputStream.bufferedReader().use { it.readText() })
-                ?: throw IOException("Resmî APK kaydı doğrulanamadı.")
+            val releases = org.json.JSONArray(c.inputStream.bufferedReader().use { it.readText() })
+            return (0 until releases.length()).mapNotNull { i -> releases.optJSONObject(i)?.let { parseRelease(it.toString()) } }.maxByOrNull { it.version }
+                ?: throw IOException("Test APK kaydı doğrulanamadı.")
         } finally { c.disconnect() }
     }
 
     fun download(context: Context, release: Release, cancelled: () -> Boolean, progress: (Int) -> Unit): File {
         if (isPlayInstall(context) || release.version <= installedCode(context) || release.size !in 1L..MAX_BYTES)
             throw IOException("Geçersiz güncelleme.")
-        val tag = "apk-${release.version - 1000L}"
+        val tag = "hiz-test-${release.version - 1000L}"
         if (release.url != "https://github.com/$REPO/releases/download/$tag/$APK") throw IOException("Güvenli olmayan APK adresi.")
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
         val out = File(dir, "hiz-asimi-${release.version}.apk")

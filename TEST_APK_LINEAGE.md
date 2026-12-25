@@ -1,0 +1,2 @@
+# Hızölçer permanent Test APK
+Preserve existing APK package `com.fatih.hizasimi` and certificate SHA-256 `8329250ecf2d3c06d7bbc75e3c10d5c9c5ac58c97374be53b19ccb178bd5417b`; Test updates use the `hiz-test-<versionCode-1000>` prerelease line with `Hiz-Test.apk`. Never replace Play or normal releases. Keep the existing key and increase versionCode. Launcher: Hızölçer Test. This preserves the existing APK installation data. Any future Play package must be separate to avoid a signer collision.
