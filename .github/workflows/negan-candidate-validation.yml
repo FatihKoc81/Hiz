@@ -1,0 +1,144 @@
+name: Negan HIZ candidate validation
+on:
+  push:
+    branches: [candidate/negan-hiz-source]
+    paths: [.github/workflows/negan-candidate-validation.yml]
+  pull_request:
+    branches: [candidate/negan-hiz-source]
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: github.repository == 'FatihKoc81/Hiz' && (github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'apex/multi-')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Generate unsigned compile-only project
+        run: |
+          set -euo pipefail
+          test -f MainActivity.kt || { echo "MainActivity.kt ana dizinde yok"; exit 1; }
+          test -f SpeedService.kt || { echo "SpeedService.kt ana dizinde yok"; exit 1; }
+          test -f FK-ikon-512.png || { echo "FK-ikon-512.png ana dizinde yok"; exit 1; }
+          mkdir -p app/src/main/java/com/hizuyari
+          VC=$((1000 + GITHUB_RUN_NUMBER))
+          
+          cp MainActivity.kt app/src/main/java/com/hizuyari/MainActivity.kt
+          cp SpeedService.kt app/src/main/java/com/hizuyari/SpeedService.kt
+          
+          # Logo: her ekran yoğunluğu için ayrı boyut
+          for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            name="${d%%:*}"; size="${d##*:}"
+            mkdir -p "app/src/main/res/mipmap-$name"
+            if command -v convert >/dev/null 2>&1; then
+              convert FK-ikon-512.png -resize "${size}x${size}" "app/src/main/res/mipmap-$name/ic_launcher.png"
+            else
+              cp FK-ikon-512.png "app/src/main/res/mipmap-$name/ic_launcher.png"
+            fi
+            cp "app/src/main/res/mipmap-$name/ic_launcher.png" "app/src/main/res/mipmap-$name/ic_launcher_round.png"
+          done
+          
+          cat > settings.gradle <<'EOT'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "HizAsimi"
+          include ':app'
+          EOT
+          
+          cat > build.gradle <<'EOT'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+              id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
+          }
+          EOT
+          
+          cat > gradle.properties <<'EOT'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=true
+          EOT
+          
+          cat > app/build.gradle <<EOT
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.hizuyari'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.fatih.hizasimi'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode ${VC}
+                  versionName '2.${GITHUB_RUN_NUMBER}'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = '17'
+              }
+          }
+          EOT
+          
+          cat > app/src/main/AndroidManifest.xml <<'EOT'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+              <uses-permission android:name="android.permission.VIBRATE" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+              <application
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher_round"
+                  android:label="Hızölçer"
+                  android:allowBackup="true"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service
+                      android:name=".SpeedService"
+                      android:exported="false"
+                      android:foregroundServiceType="location" />
+              </application>
+          </manifest>
+          EOT
+      - name: Validate Android source without signing or publishing
+        run: gradle :app:compileDebugKotlin --no-daemon --stacktrace
