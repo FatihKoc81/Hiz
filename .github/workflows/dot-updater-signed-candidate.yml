@@ -247,10 +247,7 @@ jobs:
             adb install -r candidate/hiz-asimi.apk
             adb shell am start -W -n com.fatih.hizasimi/com.hizuyari.MainActivity
             adb shell dumpsys package com.fatih.hizasimi | grep "versionCode=$VC"
-            for i in 1 2 3 4 5; do
-              adb shell uiautomator dump /sdcard/hiz-updater-smoke.xml && break
-              sleep 2
-            done
+            for i in 1 2 3 4 5; do adb shell uiautomator dump /sdcard/hiz-updater-smoke.xml && exit 0; sleep 2; done; exit 1
             adb shell cat /sdcard/hiz-updater-smoke.xml | grep -F 'Hız Aşımı Sayacı'
             adb shell pidof com.fatih.hizasimi
             mkdir -p evidence
